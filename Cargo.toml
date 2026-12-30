@@ -1,0 +1,29 @@
+[package]
+name = "subtitle"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata.rusty]
+app = "Subtitle"
+
+[dependencies]
+pulse_ui = { path = "ui" }
+anyhow = "1"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+unicode-segmentation = "1"
+windows = { version = "0.62", features = [
+    "Win32_Globalization", "Win32_Media_Audio", "Win32_Media_MediaFoundation",
+    "Win32_Media_Speech", "Win32_Storage_FileSystem",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
