@@ -27,11 +27,12 @@ public sealed partial class MainWindow
         cueSource?.Dispose();
     }
 
-    private static StackPanel Across(params UIElement[] children)
+    private static TextBlock Note(string text)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var item in children) panel.Children.Add(item);
-        return panel;
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        return note;
     }
 
     private static StackPanel Column(params UIElement[] children)
@@ -42,13 +43,54 @@ public sealed partial class MainWindow
     }
 
     private static TextBox StampBox(string label, string value = "00:00:00.000") =>
-        new() { Header = label, Text = value, Width = 146, MaxLength = 13 };
+        new() { Header = label, Text = value, MaxLength = 13 };
 
     private static string CueTime(long ms) =>
         $"{ms / 3_600_000:00}:{ms / 60_000 % 60:00}:{ms / 1000 % 60:00}.{ms % 1000:000}";
 
     private static ComboBox Options(string label, params string[] values) =>
-        new() { Header = label, ItemsSource = values, SelectedIndex = 0, MinWidth = 174 };
+        new() { Header = label, ItemsSource = values, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+
+    private static Grid WorkArea(FrameworkElement main, FrameworkElement side, double weight = 1, double breakpoint = 780)
+    {
+        main.VerticalAlignment = side.VerticalAlignment = VerticalAlignment.Top;
+        var area = RustyUi.Pair(main, side, breakpoint, weight);
+        area.Padding = new Thickness(0, 0, 6, 2);
+        return area;
+    }
+
+    private static Border TableHeading(Grid row)
+    {
+        var heading = RustyUi.Inset(row);
+        heading.Padding = new Thickness(12, 5, 14, 5);
+        return heading;
+    }
+
+    private static Grid CueRow(string number, string start, string length, string text, bool header = false)
+    {
+        var snippet = RustyUi.Cell(text, muted: header);
+        snippet.TextWrapping = TextWrapping.Wrap;
+        snippet.MaxLines = 2;
+        return RustyUi.Cells((RustyUi.Cell(number, true, header), .8), (RustyUi.Cell(start, true, header), 1.65),
+            (RustyUi.Cell(length, true, header), 1.1), (snippet, 2));
+    }
+
+    private static FrameworkElement CueRow(string summary)
+    {
+        // Snapshot rows are display strings. Keep unrecognized formats intact and select via the original indices.
+        var parts = summary.Split("   ", 5, StringSplitOptions.None);
+        if (parts.Length != 5 || parts[2] != "·") return Note(summary);
+        var row = CueRow(parts[0], parts[1], parts[3], parts[4]);
+        AutomationProperties.SetName(row, summary);
+        return row;
+    }
+
+    private static Grid IssueRow(string kind, string number, string details, bool header = false)
+    {
+        var message = RustyUi.Cell(details, muted: header);
+        message.TextWrapping = TextWrapping.Wrap;
+        return RustyUi.Cells((RustyUi.Cell(kind, muted: header), 1), (RustyUi.Cell(number, true, header), .7), (message, 3));
+    }
 
     private static string SpokenLanguage(string code)
     {
@@ -69,13 +111,31 @@ public sealed partial class MainWindow
         var translationSlot = new Grid();
         var document = Heading("Untitled");
         document.TextTrimming = TextTrimming.CharacterEllipsis;
-        var summary = Caption("Add a cue to start, or open an SRT, VTT or project.");
-        var list = new ListView { Height = 320, SelectionMode = ListViewSelectionMode.Single };
+        var unsaved = RustyUi.Badge("Unsaved");
+        unsaved.Visibility = Visibility.Collapsed;
+        var summary = Note("");
+        var list = new ListView
+        {
+            MaxHeight = 272, SelectionMode = ListViewSelectionMode.Single, ItemContainerStyle = StyleFor("ResultItem"),
+            Header = TableHeading(CueRow("Cue", "Start", "Length", "Original", true))
+        };
+        list.ContainerContentChanging += (_, args) =>
+        {
+            if (args.InRecycleQueue || args.Item is not string row) return;
+            args.ItemContainer.Content = CueRow(row);
+            args.Handled = true;
+        };
         AutomationProperties.SetName(list, "Subtitle cues");
         var filter = new TextBox { PlaceholderText = "Search both tracks   ·   Ctrl+F", MaxLength = 1024 };
         AutomationProperties.SetName(filter, "Filter original and translated cue text");
         var nextPage = new Button { Content = "Next 250" };
         var previousPage = new Button { Content = "Previous 250" };
+        var insert = new Button { Content = "Add first cue", Style = StyleFor("AccentButtonStyle") };
+        ToolTipService.SetToolTip(insert, "Insert a cue after the selection (Ctrl+I)");
+        var pageButtons = RustyUi.Toolbar(previousPage, nextPage);
+        var noCue = RustyUi.Empty("\uE7F0", "Start a subtitle track",
+            "Add a first cue, open an SRT, VTT or project, or generate captions from audio on Media & speech.");
+        var editing = new Grid();
         var editHeading = Heading("Cue");
         var cueInfo = Caption("");
         cueInfo.TextWrapping = TextWrapping.Wrap;
@@ -93,42 +153,54 @@ public sealed partial class MainWindow
         var undo = new Button { Content = "Undo", IsEnabled = false };
         var redo = new Button { Content = "Redo", IsEnabled = false };
         var preview = new MediaPlayerElement { Height = 230, AreTransportControlsEnabled = true, AutoPlay = false };
+        preview.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width > 0) preview.Height = Math.Clamp(args.NewSize.Width * 9 / 16, 158, 384);
+        };
         AutomationProperties.SetName(preview, "Reference media");
         var playback = new SubtitlePlayback(this);
         var mediaName = Heading("No media loaded");
         mediaName.TextTrimming = TextTrimming.CharacterEllipsis;
-        var languages = new ComboBox { Header = "Offline Windows dictation language", MinWidth = 300, PlaceholderText = "Refresh languages to choose" };
-        var lineWidth = new NumberBox { Header = "Characters per line", Minimum = 20, Maximum = 60, Value = 42, Width = 180, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var activity = Caption("Only the selected file's audio is analyzed. No microphone or upload.");
-        activity.TextWrapping = TextWrapping.Wrap;
+        var noMedia = RustyUi.Empty("\uE714", "No reference media",
+            "Open local audio or video (Ctrl+M) for playback, the waveform and offline speech recognition.");
+        var reference = new Grid();
+        var languages = new ComboBox { Header = "Offline Windows dictation language", HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "Refresh languages to choose" };
+        var lineWidth = new NumberBox { Header = "Characters per line", Minimum = 20, Maximum = 60, Value = 42, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var activity = Note("Only the selected file’s audio is analyzed. No microphone or upload.");
         var jobBar = new ProgressBar { Maximum = 100, Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(jobBar, "Media processing");
         var scope = Options("Change", "All cues", "Selected cue", "From selection onward", "Range of cue numbers");
         NumberBox Number(string label) => new()
         {
-            Header = label, Minimum = 1, Maximum = 50_000, Value = 1, Width = 142,
+            Header = label, Minimum = 1, Maximum = 50_000, Value = 1,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
         };
         var first = Number("First");
         var last = Number("Last");
-        var range = Across(first, last);
+        var range = RustyUi.Pair(first, last, 280);
         range.Visibility = Visibility.Collapsed;
         scope.SelectionChanged += (_, _) => range.Visibility = ShowIf(scope.SelectedIndex == 3);
-        var shift = new NumberBox { Header = "Offset in ms (+ later)", Value = 0, SmallChange = 100, Width = 200, Minimum = -3599999999d, Maximum = 3599999999d, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var shift = new NumberBox { Header = "Offset in ms (+ later)", Value = 0, SmallChange = 100, Minimum = -3599999999d, Maximum = 3599999999d, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var a = StampBox("Original A");
         var x = StampBox("Correct A");
         var b = StampBox("Original B", "00:01:00.000");
         var y = StampBox("Correct B", "00:01:00.000");
         var checkTrack = Options("Review track", "Original", "Translation", "Both");
-        var issues = new ListView { MaxHeight = 260, IsItemClickEnabled = true };
+        var issues = new ListView
+        {
+            MaxHeight = 390, IsItemClickEnabled = true, Visibility = Visibility.Collapsed,
+            Header = TableHeading(IssueRow("Level", "Cue", "Issue", true))
+        };
+        var reviewPages = RustyUi.Toolbar();
+        reviewPages.Visibility = Visibility.Collapsed;
         AutomationProperties.SetName(issues, "Select an issue to edit the cue");
-        var report = Caption("Run checks to find timing, reading speed or text problems.");
+        var report = Note("Run checks to find timing, reading speed or text problems.");
         var format = Options("Save as", "Project · .rustysub", "SubRip · .srt", "WebVTT · .vtt");
         var exportTrack = Options("Export track", "Original", "Translation", "Both");
         exportTrack.IsEnabled = false;
         format.SelectionChanged += (_, _) => exportTrack.IsEnabled = format.SelectedIndex > 0;
         var fileName = new TextBox { Header = "New filename, without extension", Text = "Subtitles", MaxLength = 200 };
-        var saved = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var saved = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Visibility = Visibility.Collapsed };
         bool rendering = false, pending = false, dirty = false, busy = false;
         int offset = 0, selected = 0, count = 0, matched = 0;
         int reviewOffset = 0, reviewTotal = 0;
@@ -163,6 +235,7 @@ public sealed partial class MainWindow
         {
             if (rendering || count == 0) return;
             pending = !fields.Select(field => field.Text).SequenceEqual(committed);
+            unsaved.Visibility = ShowIf(pending || dirty);
             editState.Text = pending ? "Editing · Apply or move to another cue to keep these changes." : "Changes apply before moving to another cue.";
         }
         foreach (var field in fields) field.TextChanged += MarkPending;
@@ -196,18 +269,26 @@ public sealed partial class MainWindow
                 filter.Text = state.GetProperty("query").GetString() ?? "";
                 previousPage.IsEnabled = offset > 0;
                 nextPage.IsEnabled = offset + indices.Length < matched;
+                pageButtons.Visibility = ShowIf(matched > 250);
                 first.Maximum = last.Maximum = Math.Max(1, count);
                 if (scope.SelectedIndex != 3) last.Value = Math.Max(1, count);
                 if (replaced)
                 {
                     ResetTiming();
                     saved.Text = "";
+                    saved.Visibility = Visibility.Collapsed;
                     string? stem = System.IO.Path.GetFileNameWithoutExtension(state.GetProperty("name").GetString());
                     fileName.Text = string.IsNullOrWhiteSpace(stem) || stem == "Untitled" ? "Subtitles" : $"{stem} - edited";
                 }
                 dirty = state.GetProperty("dirty").GetBoolean();
-                document.Text = $"{state.GetProperty("name")}{(dirty ? "  •  Unsaved" : "")}";
-                summary.Text = count == 0 ? "Add a cue, open subtitles or generate from audio." :
+                document.Text = state.GetProperty("name").ToString();
+                ToolTipService.SetToolTip(document, document.Text);
+                unsaved.Visibility = ShowIf(dirty);
+                noCue.Visibility = ShowIf(count == 0);
+                editing.Visibility = ShowIf(count > 0);
+                list.Visibility = ShowIf(matched > 0);
+                insert.Content = count == 0 ? "Add first cue" : "Add after";
+                summary.Text = count == 0 ? "Drop a subtitle file here or start at the playhead." :
                     matched == 0 ? "No matches on either track. Clear the filter to show all cues." :
                     $"{count} cues · {state.GetProperty("translations")} translated · {offset + 1}–{offset + indices.Length} of {matched}" +
                     (filter.Text.Length == 0 ? "" : " matches");
@@ -255,6 +336,8 @@ public sealed partial class MainWindow
                     mediaName.Text = "No media loaded";
                     ToolTipService.SetToolTip(mediaName, null);
                 }
+                reference.Visibility = ShowIf(mediaPath != null);
+                noMedia.Visibility = ShowIf(mediaPath == null);
                 playback.Reset(serial, revision, documentEnd, mediaPath == null ? 0 : media.GetProperty("duration").GetInt64(),
                     count == 0 ? null : new SubtitleLine(selected, start, end, original.Text, translation.Text));
                 committed = fields.Select(field => field.Text).ToArray();
@@ -264,6 +347,7 @@ public sealed partial class MainWindow
                 {
                     reviewOffset = reviewTotal = 0;
                     issues.Items.Clear();
+                    issues.Visibility = reviewPages.Visibility = Visibility.Collapsed;
                     report.Text = "Run checks to find timing, reading speed or text problems.";
                 }
             }
@@ -405,6 +489,7 @@ public sealed partial class MainWindow
             editorPage.IsEnabled = translationPage.IsEnabled = false;
             jobBar.IsIndeterminate = true;
             jobBar.Visibility = cancel.Visibility = Visibility.Visible;
+            cancel.StartBringIntoView();
             activity.Text = decoding ? "Decoding the selected audio…" : "Processing the selected audio with the chosen recognizer…";
             try
             {
@@ -479,45 +564,33 @@ public sealed partial class MainWindow
         nextPage.Click += async (_, _) => await GuardAsync(() => PageAsync(offset + 250));
         Task AddAfterAsync() => count == 0 && mediaPath != null ?
             EditAsync(new { op = "insert_here", position = Position() }) : EditAsync(new { op = "insert" });
-        var cueList = Card(Column(document, summary,
+        insert.Click += async (_, _) => await GuardAsync(AddAfterAsync);
+        var cueList = Card(Column(Row(unsaved, document, RustyUi.Toolbar(undo, redo)), summary,
             Row(ActionButton("Filter", () => FilterAsync(filter.Text)), filter, ActionButton("Clear", () => FilterAsync(""))),
-            list, Across(previousPage, nextPage),
-            Across(ActionButton("Add after", AddAfterAsync, true),
-                ActionButton("Add here", () => EditAsync(new { op = "insert_here", position = Position() })), undo, redo)));
-        var detail = Card(Column(editHeading, Across(begin, finish), original, translation, cueInfo,
-            Across(ActionButton("Apply", () => RunEditorAsync(CommitAsync), true), ActionButton("Split", SplitAsync),
+            list, pageButtons, RustyUi.Toolbar(insert,
+                ActionButton("Add here", () => EditAsync(new { op = "insert_here", position = Position() })),
+                ActionButton("Translate", () => { GoTo(5); return Task.CompletedTask; }),
+                ActionButton("Preview", () => { GoTo(4); return Task.CompletedTask; }))));
+        var detail = Card(Column(Row(editHeading, new Grid(), ActionButton("Apply", () => RunEditorAsync(CommitAsync), true)),
+            RustyUi.Pair(begin, finish, 302),
+            RustyUi.Toolbar(ActionButton("Start here", () => { begin.Text = CueTime(Position()); return Task.CompletedTask; }),
+                ActionButton("End here", () => { finish.Text = CueTime(Position()); return Task.CompletedTask; }),
+                ActionButton("−100 ms", () => NudgeAsync(-100)), ActionButton("+100 ms", () => NudgeAsync(100))),
+            playback.Playhead, original, translation, cueInfo,
+            RustyUi.Toolbar(ActionButton("Split", SplitAsync),
                 ActionButton("Join next", () => EditAsync(new { op = "join" })),
                 ActionButton("Delete", () => EditAsync(new { op = "delete" }))),
-            Across(ActionButton("Play cue", () => PlayAsync(true)),
-                ActionButton("Start here", () => { begin.Text = CueTime(Position()); return Task.CompletedTask; }),
-                ActionButton("End here", () => { finish.Text = CueTime(Position()); return Task.CompletedTask; })),
-            Across(ActionButton("−100 ms", () => NudgeAsync(-100)), ActionButton("+100 ms", () => NudgeAsync(100)),
-                ActionButton("Next missing", MissingAsync)),
-            Across(ActionButton("Translate", () => { GoTo(5); return Task.CompletedTask; }),
-                ActionButton("Preview", () => { GoTo(4); return Task.CompletedTask; })),
-            playback.Playhead, editState));
-        var editor = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        editor.ColumnDefinitions.Add(new ColumnDefinition());
-        editor.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        editor.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        editor.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(detail, 1);
-        editor.Children.Add(cueList);
-        editor.Children.Add(detail);
-        editor.SizeChanged += (_, args) =>
-        {
-            bool wide = args.NewSize.Width >= 790;
-            Grid.SetColumn(detail, wide ? 1 : 0);
-            Grid.SetRow(detail, wide ? 0 : 1);
-            detail.Width = wide ? 392 : double.NaN;
-        };
+            RustyUi.Toolbar(ActionButton("Play cue", () => PlayAsync(true)), ActionButton("Next missing", MissingAsync)),
+            editState));
+        editing.Children.Add(detail);
         bool initialized = false;
-        editorPage.Content = Column(cueSlot, editor);
+        editorPage.Content = WorkArea(Column(cueList, cueSlot), new Grid { Children = { editing, noCue } }, 1.14, 782);
+        editorPage.SizeChanged += (_, args) => list.MaxHeight = Math.Clamp(args.NewSize.Height - 418, 184, 780);
         AddPage("Cues", "\uE7F0", editorPage, async () =>
         {
             playback.Place(cueSlot);
             if (!initialized) { await EditAsync(new { op = "state" }, false); initialized = true; }
-        }, Across(create, open));
+        }, RustyUi.Toolbar(create, open));
         string[] mediaTypes = [".wav", ".mp3", ".m4a", ".aac", ".flac", ".wma", ".mp4", ".mov", ".m4v", ".wmv",
             ".avi", ".mkv", ".webm", ".ogg", ".opus", ".3gp", ".mpg", ".mpeg", ".mts", ".m2ts"];
         async Task PickMediaAsync()
@@ -566,15 +639,18 @@ public sealed partial class MainWindow
             "so es su sw sv tl tg ta tt te th bo tr tk uk ur uz vi cy yi yo").Split(' ');
         var language = Options("Spoken language", spoken.Select(SpokenLanguage).ToArray());
         var translate = new CheckBox { Content = "Translate speech to English" };
-        var fill = new CheckBox { Content = "Fill the translation track instead of replacing the document", IsEnabled = false };
+        var fill = new CheckBox
+        {
+            Content = new TextBlock { Text = "Fill the translation track instead of replacing the document", TextWrapping = TextWrapping.Wrap },
+            IsEnabled = false
+        };
         translate.Click += (_, _) =>
         {
             fill.IsEnabled = translate.IsChecked == true;
             if (!fill.IsEnabled) fill.IsChecked = false;
         };
-        var risk = Caption("Optional: only use software you trust. A chosen CLI runs with your privileges and receives temporary WAV blocks. Nothing is bundled or downloaded. Open existing whisper.cpp JSON as subtitles instead to avoid running a program.");
-        risk.TextWrapping = TextWrapping.Wrap;
-        var whisper = Column(risk,
+        var risk = Note("Use only trusted software. The selected CLI runs with your privileges and receives temporary WAV blocks. Nothing is bundled or downloaded. Open existing whisper.cpp JSON as subtitles to avoid running a program.");
+        var whisper = Column(RustyUi.Inset(risk),
             ActionButton("Select whisper-cli.exe", async () =>
             {
                 if (await OpenFileAsync(".exe") is string path) cli.Text = cliPath = path;
@@ -583,10 +659,10 @@ public sealed partial class MainWindow
             {
                 if (await OpenFileAsync(".bin") is string path) model.Text = modelPath = path;
             }), model, language, translate, fill,
-            Caption("Match the recorded speech, or use automatic detection. Translation needs a multilingual non-turbo model."));
+            Note("Match the recorded speech, or use automatic detection. Translation needs a multilingual non-turbo model."));
         whisper.Visibility = Visibility.Collapsed;
         var windows = Column(languages,
-            Across(ActionButton("Refresh languages", async () =>
+            ActionButton("Refresh languages", async () =>
             {
                 if (busy) return;
                 string? previous = languages.SelectedItem as string;
@@ -594,14 +670,15 @@ public sealed partial class MainWindow
                 languages.ItemsSource = items;
                 languages.SelectedIndex = items.Length > 0 ? Math.Max(0, Array.IndexOf(items, previous)) : -1;
                 if (items.Length == 0) Notify("No Microsoft desktop dictation language is installed.", InfoBarSeverity.Warning);
-            })));
+            }));
         engine.SelectionChanged += (_, _) =>
         {
             windows.Visibility = ShowIf(engine.SelectedIndex == 0);
             whisper.Visibility = ShowIf(engine.SelectedIndex == 1);
         };
-        var speech = Card(Column(Heading("Generate captions from the first audio track"), engine, windows, whisper, lineWidth,
-            Across(ActionButton("Generate", async () =>
+        var speech = Card(Column(Heading("Generate captions"), activity, jobBar, cancel,
+            RustyUi.Pair(engine, lineWidth, 450, 1.4), windows, whisper,
+            ActionButton("Generate", async () =>
             {
                 if (busy) return;
                 if (mediaPath == null || !double.IsFinite(lineWidth.Value)) throw new InvalidOperationException("Open reference media and enter a line width first.");
@@ -620,15 +697,17 @@ public sealed partial class MainWindow
                 if (languages.SelectedIndex < 0 || !double.IsFinite(lineWidth.Value)) throw new InvalidOperationException("Choose a language and line width.");
                 if ((count > 0 || pending || dirty) && !await ConfirmAsync("Replace current cues?", "After successful recognition the generated track will replace this document and its undo history.", "Generate")) return;
                 await ProcessAsync(new { op = "generate", language = languages.SelectedIndex, width = (int)lineWidth.Value, confirmed = true }, false);
-            }, true), cancel), jobBar, activity));
-        AddPage("Media & speech", "\uE714", new ScrollViewer
-        {
-            Content = Column(Card(Column(mediaName, preview, Across(
-                ActionButton("Waveform & preview", () => { GoTo(4); return Task.CompletedTask; }), ActionButton("Unload", async () =>
+            }, true)));
+        reference.Children.Add(Card(Column(mediaName, preview, RustyUi.Toolbar(
+            ActionButton("Waveform & preview", () => { GoTo(4); return Task.CompletedTask; }),
+            ActionButton("Unload", async () =>
             {
                 await EditAsync(new { op = "unload" });
                 await LoadPreviewAsync(null);
-            })))), referenceSlot, speech)
+            })))));
+        AddPage("Media & speech", "\uE714", new ScrollViewer
+        {
+            Content = WorkArea(Column(noMedia, reference, referenceSlot), speech, 1.23, 792)
         }, () => { playback.Place(referenceSlot); return Task.CompletedTask; }, loadMedia);
         object Timing(string op, bool preview) => new
         {
@@ -651,47 +730,50 @@ public sealed partial class MainWindow
             y.Text = CueTime(to);
             return Task.CompletedTask;
         });
-        StackPanel Anchor(TextBox source, TextBox target) => Across(source,
-            ActionButton("Cue start", () => { source.Text = begin.Text; return Task.CompletedTask; }),
-            target, ActionButton("Playhead", () => { target.Text = CueTime(Position()); return Task.CompletedTask; }));
+        Grid Anchor(TextBox source, TextBox target)
+        {
+            var fromCue = ActionButton("Cue start", () => { source.Text = begin.Text; return Task.CompletedTask; });
+            var fromHead = ActionButton("Playhead", () => { target.Text = CueTime(Position()); return Task.CompletedTask; });
+            AutomationProperties.SetName(fromCue, $"Use cue start for {source.Header}");
+            AutomationProperties.SetName(fromHead, $"Use playhead for {target.Header}");
+            return RustyUi.Pair(Column(source, fromCue), Column(target, fromHead), 308);
+        }
         var pairing = Options("Pair translation", "In cue order", "Align words by timestamp");
         var translationHelp = Caption("Open translated SRT, VTT or whisper.cpp JSON. Order needs the same number of cues. By time estimates word positions and keeps prior translations where nothing aligns.");
         translationHelp.TextWrapping = TextWrapping.Wrap;
-        var sync = Column(syncSlot,
-            Card(Column(Heading("Timing scope"), scope, range, Across(shift,
-                ActionButton("First start → playhead", () => RunEditorAsync(async () =>
-                {
-                    await CommitAsync();
-                    shift.Value = (await CallAsync(Timing("anchor", false))).GetInt64();
-                })), ActionButton("Review offset", () => AdjustAsync("shift"), true)))),
-            Card(Column(Heading("Two-point drift"), Caption("Use two known caption and media timestamps. Times between them are scaled linearly."),
-                Anchor(a, x), Anchor(b, y),
-                Across(Preset("24 → 25", 25000, 24000), Preset("25 → 24", 24000, 25000), Preset("23.976 → 25", 25025, 24000)),
-                ActionButton("Review drift", () => AdjustAsync("drift")))));
+        var offsetPanel = Card(Column(Heading("Timing scope"), scope, range,
+            Note("The selected range applies to both offset and drift."), Heading("Constant offset"), shift,
+            RustyUi.Toolbar(ActionButton("First start → playhead", () => RunEditorAsync(async () =>
+            {
+                await CommitAsync();
+                shift.Value = (await CallAsync(Timing("anchor", false))).GetInt64();
+            })), ActionButton("Review offset", () => AdjustAsync("shift"), true))));
+        var driftPanel = Card(Column(Heading("Two-point drift"),
+            Note("Match two caption times to the media. Times between them are scaled linearly."),
+            Anchor(a, x), Anchor(b, y),
+            RustyUi.Toolbar(Preset("24 → 25", 25000, 24000), Preset("25 → 24", 24000, 25000), Preset("23.976 → 25", 25025, 24000)),
+            ActionButton("Review drift", () => AdjustAsync("drift"))));
+        var sync = Column(syncSlot, WorkArea(offsetPanel, driftPanel, .85, 740));
         AddPage("Sync & drift", "\uE895", new ScrollViewer { Content = sync },
             () => { playback.Place(syncSlot); return Task.CompletedTask; },
             ActionButton("Reset form", () => { ResetTiming(); return Task.CompletedTask; }));
 
-        var parallel = new Grid { ColumnSpacing = 16 };
-        parallel.ColumnDefinitions.Add(new ColumnDefinition());
-        parallel.ColumnDefinitions.Add(new ColumnDefinition());
-        parallel.Children.Add(Column(Heading("Original"), new ScrollViewer { Content = sourceText, MaxHeight = 260 }));
-        Grid.SetColumn(translatedText, 1);
-        parallel.Children.Add(translatedText);
-        translationPage.Content = Column(translationSlot,
+        var parallel = RustyUi.Pair(Column(Heading("Original"),
+            RustyUi.Inset(new ScrollViewer { Content = sourceText, MinHeight = 108, MaxHeight = 260 })), translatedText, 590);
+        translationPage.Content = Column(
             Card(Column(pairedStatus, parallel,
-                Across(ActionButton("Previous", () => SelectAsync(selected - 1)),
+                RustyUi.Toolbar(ActionButton("Previous", () => SelectAsync(selected - 1)),
                     ActionButton("Next", () => SelectAsync(selected + 1)), ActionButton("Next missing", MissingAsync),
-                    ActionButton("Apply", () => RunEditorAsync(CommitAsync), true)),
-                ActionButton("Preview both tracks", async () =>
-                {
-                    await RunEditorAsync(CommitAsync);
-                    playback.Both();
-                    Seek(start);
-                    GoTo(4);
-                }))),
-            Card(Column(Heading("Import or generate translations"), translationHelp, pairing,
-                Across(ActionButton("Import translated track", () => RunEditorAsync(async () =>
+                    ActionButton("Apply", () => RunEditorAsync(CommitAsync), true),
+                    ActionButton("Preview both tracks", async () =>
+                    {
+                        await RunEditorAsync(CommitAsync);
+                        playback.Both();
+                        Seek(start);
+                        GoTo(4);
+                    })))), translationSlot,
+            Card(Column(Heading("Import or generate translations"), RustyUi.Pair(translationHelp, pairing, 674, 1.35),
+                RustyUi.Toolbar(ActionButton("Import translated track", () => RunEditorAsync(async () =>
                 {
                     if (count == 0) throw new InvalidOperationException("Open original subtitles first.");
                     if (await OpenFileAsync(".srt", ".vtt", ".json") is not string path) return;
@@ -725,11 +807,20 @@ public sealed partial class MainWindow
                 $"{result.GetProperty("errors")} errors · {result.GetProperty("warnings")} warnings" +
                 (reviewTotal == 0 ? "" : $" · {reviewOffset + 1}–{Math.Min(reviewTotal, reviewOffset + 500)}");
             issues.Items.Clear();
+            issues.Visibility = ShowIf(result.GetProperty("issues").GetArrayLength() > 0);
+            reviewPages.Visibility = ShowIf(reviewTotal > 500);
             foreach (var issue in result.GetProperty("issues").EnumerateArray())
             {
                 int index = issue.GetProperty("index").GetInt32();
                 string kind = issue.GetProperty("error").GetBoolean() ? "Error" : "Warning";
-                issues.Items.Add(new ListViewItem { Content = $"{kind} · Cue {index + 1} · {issue.GetProperty("message")}", Tag = index });
+                string message = issue.GetProperty("message").ToString();
+                var row = new ListViewItem
+                {
+                    Style = StyleFor("ResultItem"), Tag = index,
+                    Content = IssueRow(kind, $"{index + 1}", message)
+                };
+                AutomationProperties.SetName(row, $"{kind}, cue {index + 1}, {message}");
+                issues.Items.Add(row);
             }
         });
         errorsOnly.Click += async (_, _) => await GuardAsync(() => ReviewAsync());
@@ -737,18 +828,19 @@ public sealed partial class MainWindow
         {
             if (!busy && count > 0 && checkTrack.SelectedIndex >= 0) await GuardAsync(() => ReviewAsync());
         };
-        var review = Card(Column(Heading("Reading quality and timing"), Across(checkTrack, errorsOnly),
-            Across(ActionButton("Run checks", () => ReviewAsync(), true),
+        reviewPages.Children.Add(ActionButton("Previous 500", () => ReviewAsync(Math.Max(0, reviewOffset - 500))));
+        reviewPages.Children.Add(ActionButton("Next 500", () => reviewOffset + 500 < reviewTotal ? ReviewAsync(reviewOffset + 500) : Task.CompletedTask));
+        var review = Card(Column(Heading("Reading quality and timing"), RustyUi.Pair(checkTrack, errorsOnly, 328, 1.4),
+            RustyUi.Toolbar(ActionButton("Run checks", () => ReviewAsync(), true),
                 ActionButton("Sort by start", async () => { await EditAsync(new { op = "sort" }); await ReviewAsync(); }),
                 ActionButton("Trim overlaps", async () => { await EditAsync(new { op = "trim" }); await ReviewAsync(); })),
-            report, issues, Across(ActionButton("Previous 500", () => ReviewAsync(Math.Max(0, reviewOffset - 500))),
-                ActionButton("Next 500", () => reviewOffset + 500 < reviewTotal ? ReviewAsync(reviewOffset + 500) : Task.CompletedTask))));
-        var find = new TextBox { Header = "Exact text", MaxLength = 1024, Width = 215 };
-        var replace = new TextBox { Header = "Replace with", MaxLength = 1024, Width = 215 };
+            report, issues, reviewPages));
+        var find = new TextBox { Header = "Exact text", MaxLength = 1024 };
+        var replace = new TextBox { Header = "Replace with", MaxLength = 1024 };
         var findTrack = Options("Search track", "Original", "Translation", "Both");
         findTrack.SelectedIndex = 2;
-        var search = Card(Column(Heading("Find and replace"), Across(find, replace), findTrack,
-            Across(ActionButton("Find next", async () =>
+        var search = Card(Column(Heading("Find and replace"), RustyUi.Pair(find, replace, 328), findTrack,
+            RustyUi.Toolbar(ActionButton("Find next", async () =>
             {
                 await EditAsync(new { op = "find", query = find.Text, track = Track(findTrack) });
                 GoTo(0);
@@ -763,8 +855,8 @@ public sealed partial class MainWindow
                 Notify($"Replaced {response.GetProperty("matches")} matches.", InfoBarSeverity.Success);
             })))));
         var save = Card(Column(Heading("Save a new copy"),
-            Caption("Projects keep incomplete edits, translation and WebVTT metadata. Exports never replace an existing file."),
-            Across(format, exportTrack), fileName,
+            Note("Projects keep drafts, translations and WebVTT metadata. Exports never replace an existing file."),
+            RustyUi.Pair(format, exportTrack, 358, 1.2), fileName,
             ActionButton("Choose folder and save", () => RunEditorAsync(async () =>
             {
                 await CommitAsync();
@@ -773,9 +865,12 @@ public sealed partial class MainWindow
                 var result = await CallAsync(new { op = "save", folder, name = fileName.Text, format = extension, track = Track(exportTrack) });
                 Render(result.GetProperty("document"));
                 saved.Text = $"Saved {result.GetProperty("path")}";
+                saved.Visibility = Visibility.Visible;
                 Notify(dirty ? "Export saved. Save a project to keep all edits." : "Saved a new copy.", InfoBarSeverity.Success);
             }), true), saved));
-        AddPage("Review & export", "\uE74E", new ScrollViewer { Content = Column(review, search, save) });
+        var reviewPage = new ScrollViewer { Content = WorkArea(review, Column(save, search), 1.15, 780) };
+        reviewPage.SizeChanged += (_, args) => issues.MaxHeight = Math.Clamp(args.NewSize.Height - 272, 190, 880);
+        AddPage("Review & export", "\uE74E", reviewPage);
         AddPage("Preview", "\uE768", playback.Page, async () =>
         {
             playback.Place();
@@ -791,17 +886,25 @@ public sealed partial class MainWindow
             if (pending && !busy) await RunEditorAsync(CommitAsync);
         });
         static TextBlock Guide(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
-        AddPage("Help & privacy", "\uE897", new ScrollViewer { Content = Column(
-            Card(Column(Heading("Prepare a local subtitle track"),
-                Guide("Open local media for the waveform, or work in silence. Add cues manually, open SRT, VTT or whisper.cpp JSON, or generate cues on Media & speech. Windows speech is offline dictation, not translation."),
-                Guide("Select a cue, drag on the waveform and set Start here or End here. Split uses the original text caret and an interior playhead where possible. Sync & drift adjusts a range. Translate edits the second track alongside its source."),
-                Guide("Run checks on Review & export. A project retains drafts and both tracks; a subtitle export is a new copy. Review every automatically generated timing and translation."))),
-            Card(Column(Heading("Local processing"),
-                Guide("No microphone, uploads, downloads or bundled model. Audio is decoded in memory. Windows codec support varies; try unprotected PCM WAV or H.264 MP4 with AAC audio."),
-                Guide("Only run a trusted local whisper-cli.exe with a matching model. It receives working WAV blocks under the preview profile and runs with your account privileges. A crash may leave working files. You can import an existing timestamped transcript instead."))),
-            Card(Column(Heading("Keyboard shortcuts"),
-                Guide("Ctrl+N / O / M   ·   New, open subtitles, open media\nCtrl+S / F   ·   Save or export, search both tracks\nCtrl+Z / Y or Ctrl+Shift+Z   ·   Undo, redo\nCtrl+Space / Ctrl+Shift+Space   ·   Play or pause, play cue\nAlt+Up / Down   ·   Previous or next cue in Cues or Translate\nF2 / Alt+Left / Right   ·   Edit timing, move cue by 100 ms\nCtrl+I / Ctrl+Shift+Delete   ·   Add after, delete\nCtrl+Enter / Ctrl+J   ·   Split, join next\nEsc / Ctrl+B / F1   ·   Exit preview, toggle navigation, help"))))
-        });
+        static Grid KeyGuide(string keys, string action) => RustyUi.Cells((Note(keys), 1), (Guide(action), 1.25));
+        var preparation = Card(Column(Heading("Prepare a local subtitle track"),
+            Guide("Open local media for the waveform, or work in silence. Add cues manually, open SRT, VTT or whisper.cpp JSON, or generate cues on Media & speech. Windows speech is offline dictation, not translation."),
+            Guide("Select a cue, drag on the waveform and set Start here or End here. Split uses the original text caret and an interior playhead where possible. Sync & drift adjusts a range. Translate edits the second track alongside its source."),
+            Guide("Run checks on Review & export. A project retains drafts and both tracks; a subtitle export is a new copy. Review every automatically generated timing and translation.")));
+        var privacy = Card(Column(Heading("Local processing"),
+            Guide("No microphone, uploads, downloads or bundled model. Audio is decoded in memory. Windows codec support varies; try unprotected PCM WAV or H.264 MP4 with AAC audio."),
+            Guide("Only run a trusted local whisper-cli.exe with a matching model. It receives working WAV blocks under the local app profile and runs with your account privileges. A crash may leave working files. You can import an existing timestamped transcript instead.")));
+        var shortcuts = Card(Column(Heading("Keyboard shortcuts"),
+            KeyGuide("Ctrl+N / O / M", "New, open subtitles, open media"),
+            KeyGuide("Ctrl+S / F", "Save or export, search both tracks"),
+            KeyGuide("Ctrl+Z / Y or Ctrl+Shift+Z", "Undo, redo"),
+            KeyGuide("Ctrl+Space / Ctrl+Shift+Space", "Play or pause, play cue"),
+            KeyGuide("Alt+Up / Down", "Previous or next cue in Cues or Translate"),
+            KeyGuide("F2 / Alt+Left / Right", "Edit timing, move cue by 100 ms"),
+            KeyGuide("Ctrl+I / Ctrl+Shift+Delete", "Add after, delete"),
+            KeyGuide("Ctrl+Enter / Ctrl+J", "Split, join next"),
+            KeyGuide("Esc / Ctrl+B / F1", "Exit preview, toggle navigation, help")));
+        AddPage("Help & privacy", "\uE897", new ScrollViewer { Content = WorkArea(Column(preparation, privacy), shortcuts) });
         void Shortcut(VirtualKey key, VirtualKeyModifiers modifiers, Func<Task> action, bool structural = false) =>
             AddAccelerator(key, modifiers, async () =>
             {

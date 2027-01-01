@@ -229,7 +229,7 @@ impl Whisper {
         );
         let phrases = parse(&files::read_limited(&output, 8 * 1_048_576)?)?;
         work.close()
-            .context("Cannot remove working audio. Check the Subtitle preview profile")?;
+            .context("Cannot remove working audio. Check the Subtitle profile")?;
         Ok(phrases)
     }
 }
