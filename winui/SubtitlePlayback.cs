@@ -21,21 +21,21 @@ public sealed partial class MainWindow
         private readonly ComboBox zoom = Options("Timeline span", "Full length", "15 seconds", "1 minute", "5 minutes");
         private readonly ComboBox track = Options("Display", "Original", "Translation", "Both");
         private readonly CheckBox silent = new() { Content = "Silent rehearsal" };
-        private readonly TextBlock timestamp = Caption("00:00:00.000");
+        private readonly TextBlock timestamp = RustyUi.Cell("00:00:00.000", numeric: true, muted: true);
         private readonly Grid transport = new();
         private readonly Grid expanded = new();
-        private readonly Button active;
+        private readonly Button active, play, playCue;
+        private readonly Border waveArea;
         private readonly TextBlock compact = new() { TextTrimming = TextTrimming.CharacterEllipsis };
         private readonly Expander display;
         private readonly Border highlight = new()
         {
-            HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.DodgerBlue) { Opacity = 0.25 }
+            HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false, Opacity = .24
         };
         private readonly TextBlock caption = new()
         {
             TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center, FontSize = 30, TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, FontSize = 26, TextAlignment = TextAlignment.Center,
             Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), IsTextSelectionEnabled = true
         };
         private readonly Polyline wave = new()
@@ -45,8 +45,7 @@ public sealed partial class MainWindow
         };
         private readonly Border marker = new()
         {
-            HorizontalAlignment = HorizontalAlignment.Left, Width = 2, IsHitTestVisible = false,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.OrangeRed)
+            HorizontalAlignment = HorizontalAlignment.Left, Width = 2, IsHitTestVisible = false
         };
         private readonly Grid waveform = new() { Height = 68, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         private int[] peaks = [];
@@ -73,9 +72,19 @@ public sealed partial class MainWindow
             this.owner = owner;
             AutomationProperties.SetName(scrub, "Caption playhead in milliseconds");
             var time = StampBox("Jump to");
+            timestamp.TextWrapping = TextWrapping.Wrap;
+            marker.SetBinding(Border.BackgroundProperty, new Microsoft.UI.Xaml.Data.Binding
+            {
+                Source = timestamp, Path = new PropertyPath(nameof(TextBlock.Foreground))
+            });
+            highlight.Background = wave.Stroke;
             waveform.Children.Add(highlight);
             waveform.Children.Add(wave);
             waveform.Children.Add(marker);
+            waveArea = RustyUi.Inset(waveform);
+            waveArea.Padding = new Thickness(0);
+            waveArea.Visibility = Visibility.Collapsed;
+            AutomationProperties.SetName(waveArea, "Timeline. The shaded range is the selected cue.");
             waveform.SizeChanged += (_, _) => MarkSelection();
             void Move(double x) => Seek(left + (long)(Math.Clamp(x / Math.Max(1, waveform.ActualWidth), 0, 1) * (right - left)));
             waveform.PointerPressed += (_, args) =>
@@ -113,20 +122,28 @@ public sealed partial class MainWindow
             active = owner.ActionButton("No active cue", () => current < 0 ? Task.CompletedTask :
                 SelectRequested?.Invoke(current) ?? Task.CompletedTask);
             AutomationProperties.SetName(active, "Edit the cue at the playhead");
+            var seek = owner.ActionButton("Seek", async () =>
+            {
+                var target = await owner.CallAsync(new { op = "position", time = time.Text });
+                Seek(target.GetInt64());
+            });
+            var copyPosition = owner.ActionButton("Use playhead", () => { time.Text = CueTime(Position); return Task.CompletedTask; });
+            var seekButtons = RustyUi.Toolbar(seek, copyPosition);
+            seekButtons.VerticalAlignment = VerticalAlignment.Bottom;
             display = new Expander
             {
                 Header = "Display, zoom and precise seek", HorizontalAlignment = HorizontalAlignment.Stretch,
-                Content = Column(Across(track, zoom),
-                    Across(time, owner.ActionButton("Seek", async () =>
-                    {
-                        var target = await owner.CallAsync(new { op = "position", time = time.Text });
-                        Seek(target.GetInt64());
-                    }), owner.ActionButton("Use playhead", () => { time.Text = CueTime(Position); return Task.CompletedTask; })),
-                    Caption("Click or drag the waveform to seek. The shaded interval marks the selected cue. Without media the rehearsal is silent."))
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Content = Column(RustyUi.Pair(track, zoom, 314),
+                    RustyUi.Pair(time, seekButtons, 360, .8),
+                    Note("Click or drag the waveform to seek. The shaded interval marks the selected cue. Without media the rehearsal is silent."))
             };
-            var panel = Column(Across(owner.ActionButton("Play / pause", () => PlayRequested?.Invoke(false) ?? Task.CompletedTask, true),
-                    owner.ActionButton("Play cue", () => PlayRequested?.Invoke(true) ?? Task.CompletedTask), silent, active),
-                timestamp, waveform, scrub, compact, display);
+            play = owner.ActionButton("Play", () => PlayRequested?.Invoke(false) ?? Task.CompletedTask, true);
+            play.MinWidth = 68;
+            playCue = owner.ActionButton("Play cue", () => PlayRequested?.Invoke(true) ?? Task.CompletedTask);
+            ToolTipService.SetToolTip(play, "Play or pause (Ctrl+Space)");
+            ToolTipService.SetToolTip(playCue, "Play selection (Ctrl+Shift+Space)");
+            var panel = Column(RustyUi.Toolbar(play, playCue, silent, active), timestamp, waveArea, scrub, compact, display);
             panel.Spacing = 5;
             transport.Children.Add(Card(panel));
             Page = new ScrollViewer
@@ -169,6 +186,8 @@ public sealed partial class MainWindow
             if (limit == 0) limit = 10_000;
             cursor = Math.Min(cursor, limit);
             selected = choice;
+            playCue.IsEnabled = choice != null;
+            waveArea.Visibility = ShowIf(choice != null || duration > 0);
             if (duration == 0) peaks = [];
             if (key != (serial, revision))
             {
@@ -301,6 +320,8 @@ public sealed partial class MainWindow
                 Pause();
                 now = cursor = until;
             }
+            string action = silentClock.IsRunning || Player?.PlaybackSession.PlaybackState == MediaPlaybackState.Playing ? "Pause" : "Play";
+            if (!Equals(play.Content, action)) play.Content = action;
             if (!dragging && (now < left || now > right)) DrawWave();
             if (right > left)
                 marker.Margin = new Thickness(Math.Clamp((now - left) / (double)(right - left), 0, 1) * waveform.ActualWidth, 0, 0, 0);
@@ -308,7 +329,8 @@ public sealed partial class MainWindow
             scrub.Value = now;
             internalChange = false;
             Playhead.Text = $"Playhead · {CueTime(now)}";
-            timestamp.Text = $"{CueTime(now)}  /  {CueTime(limit)}   ·   View {CueTime(left)} – {CueTime(right)}";
+            timestamp.Text = $"{CueTime(now)} / {CueTime(limit)}" +
+                (left == 0 && right == limit ? "" : $"   ·   View {CueTime(left)} – {CueTime(right)}");
             int lo = 0, hi = cues.Length;
             while (lo < hi)
             {
