@@ -111,6 +111,13 @@ Recognition accuracy and translation quality depend on language, model, noise an
 - **Import fails:** check the reported line, time syntax, encoding and blank lines between cues. WebVTT starts with `WEBVTT` followed by a blank line.
 - **Cannot export:** fix blocking issues or save a project, and select an unused filename with the correct extension in a writable local folder.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
